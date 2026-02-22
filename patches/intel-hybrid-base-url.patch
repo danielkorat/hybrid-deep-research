@@ -1,0 +1,165 @@
+diff --git a/src/open_deep_research/configuration.py b/src/open_deep_research/configuration.py
+index 1c5bac9..ebfc305 100644
+--- a/src/open_deep_research/configuration.py
++++ b/src/open_deep_research/configuration.py
+@@ -128,6 +128,15 @@ class Configuration(BaseModel):
+             }
+         }
+     )
++    summarization_model_base_url: Optional[str] = Field(
++        default=None,
++        metadata={
++            "x_oap_ui_config": {
++                "type": "text",
++                "description": "Base URL for OpenAI-compatible summarization model endpoint (e.g. http://localhost:8001/v1)"
++            }
++        }
++    )
+     summarization_model_max_tokens: int = Field(
+         default=8192,
+         metadata={
+@@ -160,6 +169,15 @@ class Configuration(BaseModel):
+             }
+         }
+     )
++    research_model_base_url: Optional[str] = Field(
++        default=None,
++        metadata={
++            "x_oap_ui_config": {
++                "type": "text",
++                "description": "Base URL for OpenAI-compatible research model endpoint (e.g. http://localhost:8000/v1)"
++            }
++        }
++    )
+     research_model_max_tokens: int = Field(
+         default=10000,
+         metadata={
+@@ -180,6 +198,15 @@ class Configuration(BaseModel):
+             }
+         }
+     )
++    compression_model_base_url: Optional[str] = Field(
++        default=None,
++        metadata={
++            "x_oap_ui_config": {
++                "type": "text",
++                "description": "Base URL for OpenAI-compatible compression model endpoint (e.g. http://localhost:8001/v1)"
++            }
++        }
++    )
+     compression_model_max_tokens: int = Field(
+         default=8192,
+         metadata={
+@@ -200,6 +227,15 @@ class Configuration(BaseModel):
+             }
+         }
+     )
++    final_report_model_base_url: Optional[str] = Field(
++        default=None,
++        metadata={
++            "x_oap_ui_config": {
++                "type": "text",
++                "description": "Base URL for OpenAI-compatible final report model endpoint (e.g. http://localhost:8000/v1)"
++            }
++        }
++    )
+     final_report_model_max_tokens: int = Field(
+         default=10000,
+         metadata={
+diff --git a/src/open_deep_research/deep_researcher.py b/src/open_deep_research/deep_researcher.py
+index 279dbff..f023d14 100644
+--- a/src/open_deep_research/deep_researcher.py
++++ b/src/open_deep_research/deep_researcher.py
+@@ -54,7 +54,7 @@ from open_deep_research.utils import (
+ 
+ # Initialize a configurable model that we will use throughout the agent
+ configurable_model = init_chat_model(
+-    configurable_fields=("model", "max_tokens", "api_key"),
++    configurable_fields=("model", "max_tokens", "api_key", "base_url"),
+ )
+ 
+ async def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Literal["write_research_brief", "__end__"]]:
+@@ -82,6 +82,7 @@ async def clarify_with_user(state: AgentState, config: RunnableConfig) -> Comman
+         "model": configurable.research_model,
+         "max_tokens": configurable.research_model_max_tokens,
+         "api_key": get_api_key_for_model(configurable.research_model, config),
++        "base_url": configurable.research_model_base_url,
+         "tags": ["langsmith:nostream"]
+     }
+     
+@@ -135,6 +136,7 @@ async def write_research_brief(state: AgentState, config: RunnableConfig) -> Com
+         "model": configurable.research_model,
+         "max_tokens": configurable.research_model_max_tokens,
+         "api_key": get_api_key_for_model(configurable.research_model, config),
++        "base_url": configurable.research_model_base_url,
+         "tags": ["langsmith:nostream"]
+     }
+     
+@@ -195,6 +197,7 @@ async def supervisor(state: SupervisorState, config: RunnableConfig) -> Command[
+         "model": configurable.research_model,
+         "max_tokens": configurable.research_model_max_tokens,
+         "api_key": get_api_key_for_model(configurable.research_model, config),
++        "base_url": configurable.research_model_base_url,
+         "tags": ["langsmith:nostream"]
+     }
+     
+@@ -393,6 +396,7 @@ async def researcher(state: ResearcherState, config: RunnableConfig) -> Command[
+         "model": configurable.research_model,
+         "max_tokens": configurable.research_model_max_tokens,
+         "api_key": get_api_key_for_model(configurable.research_model, config),
++        "base_url": configurable.research_model_base_url,
+         "tags": ["langsmith:nostream"]
+     }
+     
+@@ -528,6 +532,7 @@ async def compress_research(state: ResearcherState, config: RunnableConfig):
+         "model": configurable.compression_model,
+         "max_tokens": configurable.compression_model_max_tokens,
+         "api_key": get_api_key_for_model(configurable.compression_model, config),
++        "base_url": configurable.compression_model_base_url,
+         "tags": ["langsmith:nostream"]
+     })
+     
+@@ -628,6 +633,7 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
+         "model": configurable.final_report_model,
+         "max_tokens": configurable.final_report_model_max_tokens,
+         "api_key": get_api_key_for_model(configurable.final_report_model, config),
++        "base_url": configurable.final_report_model_base_url,
+         "tags": ["langsmith:nostream"]
+     }
+     
+diff --git a/src/open_deep_research/utils.py b/src/open_deep_research/utils.py
+index 82ce304..a35a8b5 100644
+--- a/src/open_deep_research/utils.py
++++ b/src/open_deep_research/utils.py
+@@ -87,6 +87,7 @@ async def tavily_search(
+         model=configurable.summarization_model,
+         max_tokens=configurable.summarization_model_max_tokens,
+         api_key=model_api_key,
++        base_url=configurable.summarization_model_base_url,
+         tags=["langsmith:nostream"]
+     ).with_structured_output(Summary).with_retry(
+         stop_after_attempt=configurable.max_structured_output_retries
+@@ -890,7 +891,11 @@ def get_config_value(value):
+         return value.value
+ 
+ def get_api_key_for_model(model_name: str, config: RunnableConfig):
+-    """Get API key for a specific model from environment or config."""
++    """Get API key for a specific model from environment or config.
++
++    For local vLLM endpoints that don't require authentication,
++    returns a placeholder key so init_chat_model doesn't fail.
++    """
+     should_get_from_config = os.getenv("GET_API_KEYS_FROM_CONFIG", "false")
+     model_name = model_name.lower()
+     if should_get_from_config.lower() == "true":
+@@ -905,8 +910,8 @@ def get_api_key_for_model(model_name: str, config: RunnableConfig):
+             return api_keys.get("GOOGLE_API_KEY")
+         return None
+     else:
+-        if model_name.startswith("openai:"): 
+-            return os.getenv("OPENAI_API_KEY")
++        if model_name.startswith("openai:"):
++            return os.getenv("OPENAI_API_KEY", "not-needed")
+         elif model_name.startswith("anthropic:"):
+             return os.getenv("ANTHROPIC_API_KEY")
+         elif model_name.startswith("google"):

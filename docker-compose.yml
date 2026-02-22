@@ -1,0 +1,129 @@
+##############################################################################
+# Intel Hybrid Deep Research Demo — docker-compose.yml
+# 2-tier setup: GPU LLM (Qwen3-8B) + CPU SLM (Qwen3-4B)
+#
+# Usage:
+#   docker compose up -d          # start both vLLM servers
+#   docker compose logs -f        # follow logs
+#   docker compose down           # stop everything
+##############################################################################
+
+services:
+  # ── GPU LLM: Qwen3-8B on Intel Arc Pro B60 GPUs (TP=4) ──────────────
+  vllm-gpu:
+    image: intel/vllm:0.10.2-xpu
+    container_name: vllm-gpu
+    privileged: true
+    network_mode: host
+    ipc: host
+    shm_size: "10g"
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - /dev/dri/by-path:/dev/dri/by-path
+      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/root/.cache/huggingface
+    environment:
+      - ONEAPI_DEVICE_SELECTOR=${GPU_DEVICE_SELECTOR:-level_zero:0,1,2,3}
+      - VLLM_NO_USAGE_STATS=1
+    command: >
+      vllm serve ${GPU_MODEL:-Qwen/Qwen3-8B}
+      --dtype bfloat16
+      --device xpu
+      --tensor-parallel-size ${GPU_TP_SIZE:-4}
+      --port ${GPU_PORT:-8000}
+      --host 0.0.0.0
+      --gpu-memory-utilization ${GPU_MEM_UTIL:-0.9}
+      --max-model-len ${GPU_MAX_MODEL_LEN:-32768}
+      --block-size 64
+      --trust-remote-code
+      --enable-auto-tool-choice
+      --tool-call-parser hermes
+      --disable-log-requests
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:${GPU_PORT:-8000}/v1/models || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 60
+      start_period: 180s
+    restart: unless-stopped
+
+  # ── CPU SLM: Qwen3-4B on Xeon 6 (AMX) ──────────────────────────────
+  vllm-cpu:
+    image: intel/vllm:latest
+    container_name: vllm-cpu
+    network_mode: host
+    ipc: host
+    volumes:
+      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/root/.cache/huggingface
+    environment:
+      - VLLM_NO_USAGE_STATS=1
+    command: >
+      vllm serve ${CPU_MODEL:-Qwen/Qwen3-4B}
+      --device cpu
+      --port ${CPU_PORT:-8001}
+      --host 0.0.0.0
+      --dtype bfloat16
+      --max-model-len ${CPU_MAX_MODEL_LEN:-16384}
+      --trust-remote-code
+      --enable-auto-tool-choice
+      --tool-call-parser hermes
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:${CPU_PORT:-8001}/v1/models || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 60
+      start_period: 120s
+    restart: unless-stopped
+
+  ## ── MoE Server (Phase 2 — uncomment when ready) ─────────────────────
+  # vllm-moe:
+  #   image: intel/vllm:0.10.2-xpu
+  #   container_name: vllm-moe
+  #   privileged: true
+  #   network_mode: host
+  #   ipc: host
+  #   shm_size: "10g"
+  #   devices:
+  #     - /dev/dri:/dev/dri
+  #   volumes:
+  #     - /dev/dri/by-path:/dev/dri/by-path
+  #     - ${HF_CACHE_DIR:-~/.cache/huggingface}:/root/.cache/huggingface
+  #   environment:
+  #     - ONEAPI_DEVICE_SELECTOR=level_zero:4,5,6,7
+  #     - VLLM_NO_USAGE_STATS=1
+  #   command: >
+  #     vllm serve Qwen/Qwen3-30B-A3B
+  #     --dtype bfloat16
+  #     --device xpu
+  #     --tensor-parallel-size 4
+  #     --port 8002
+  #     --host 0.0.0.0
+  #     --gpu-memory-utilization 0.9
+  #     --max-model-len 32768
+  #     --block-size 64
+  #     --trust-remote-code
+  #     --enable-auto-tool-choice
+  #     --tool-call-parser hermes
+  #     --disable-log-requests
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "curl -sf http://localhost:8002/v1/models || exit 1"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 60
+  #     start_period: 180s
+  #   restart: unless-stopped
+
+  ## ── Semantic Router (Phase C — uncomment when ready) ─────────────────
+  # router:
+  #   image: vllm-semantic-router:latest
+  #   container_name: semantic-router
+  #   network_mode: host
+  #   volumes:
+  #     - ./routing-config.yaml:/config/routing-config.yaml
+  #   command: vllm-sr serve --config /config/routing-config.yaml --port 8888
+  #   depends_on:
+  #     vllm-gpu:
+  #       condition: service_healthy
+  #     vllm-cpu:
+  #       condition: service_healthy
+  #   restart: unless-stopped

@@ -1,0 +1,80 @@
+##############################################################################
+# routing-config.yaml — vLLM Semantic Router configuration
+# Phase C: Uncomment the router service in docker-compose.yml to activate
+#
+# Signal-Decision Architecture:
+#   1. Signals detect intent (keyword match or embedding similarity)
+#   2. Decisions route to the appropriate vLLM backend
+#   3. Default fallback always goes to the GPU LLM
+##############################################################################
+
+signals:
+  # Keyword-based signals — ~0ms latency, run on CPU
+  - name: summarization-task
+    type: keyword
+    config:
+      keywords:
+        - "summarize"
+        - "compress"
+        - "extract key"
+        - "list the main"
+        - "brief overview"
+        - "key takeaways"
+        - "main points"
+        - "in summary"
+      mode: case_insensitive
+      operator: OR
+
+  - name: simple-generation
+    type: keyword
+    config:
+      keywords:
+        - "generate search query"
+        - "rephrase"
+        - "format as"
+        - "convert to"
+        - "rewrite"
+        - "translate"
+        - "parse"
+      mode: case_insensitive
+      operator: OR
+
+  # Embedding-based signal — ~5ms latency, sentence-transformer on CPU
+  - name: complex-reasoning
+    type: embedding
+    config:
+      model: all-MiniLM-L6-v2
+      candidates:
+        - "analyze this research thoroughly"
+        - "compare and evaluate multiple perspectives"
+        - "write a detailed comprehensive report"
+        - "synthesize findings and draw conclusions"
+        - "conduct deep analysis with reasoning"
+        - "provide expert-level research assessment"
+      threshold: 0.70
+      aggregation: max
+
+decisions:
+  # Lightweight tasks → CPU SLM (Qwen3-4B on Xeon 6)
+  - name: route-lightweight
+    signals: ["summarization-task OR simple-generation"]
+    model: Qwen/Qwen3-4B
+    backend: http://localhost:8001/v1
+    priority: 40
+    plugins:
+      - name: semantic-cache
+        config:
+          similarity_threshold: 0.92
+          ttl: 3600
+
+  # Complex reasoning → GPU LLM (Qwen3-8B on Arc Pro B60)
+  - name: route-heavy-reasoning
+    signals: ["complex-reasoning"]
+    model: Qwen/Qwen3-8B
+    backend: http://localhost:8000/v1
+    priority: 80
+
+  # Default: unmatched requests go to GPU LLM
+  defaultModel:
+    model: Qwen/Qwen3-8B
+    backend: http://localhost:8000/v1
